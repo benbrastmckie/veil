@@ -1382,7 +1382,10 @@ def elabVeilBmc : DesugarTacticM Unit := veilWithMainContext do
   let inferNonemptyTac ← `(tactic| veil_infer_nonempty)
   -- Introduce the trace's quantifiers before simplifying: `simp` goes over the body again for
   -- each enclosing binder whose body it changed.
-  let tac ← `(tacticSeq| veil_intros; $inferNonemptyTac:tactic; veil_simp +$(mkIdent `instances) only [$(mkIdent `nextSimp):ident]; veil_simp +$(mkIdent `instances) only [↓ $(mkIdent ``existsQuantifierSimpGuarded):ident]; veil_intros; $inferNonemptyTac:tactic; veil_destruct; $dsimpTac; veil_simp +$(mkIdent `instances) only [$(mkIdent `smtSimp):ident]; $dsimpTac; veil_unfold_field_dispatchers; try simp only [$(mkIdent ``Veil.Util.canonicalizeDecidableInst):ident] at *; veil_smt)
+  -- The `try` before `veil_smt` is parenthesized: `try` takes a whole tactic sequence, so an
+  -- unparenthesized `try simp …; veil_smt` would run `veil_smt` inside it and swallow the error by
+  -- which a satisfiable query reports its model, leaving the goal open with no exception.
+  let tac ← `(tacticSeq| veil_intros; $inferNonemptyTac:tactic; veil_simp +$(mkIdent `instances) only [$(mkIdent `nextSimp):ident]; veil_simp +$(mkIdent `instances) only [↓ $(mkIdent ``existsQuantifierSimpGuarded):ident]; veil_intros; $inferNonemptyTac:tactic; veil_destruct; $dsimpTac; veil_simp +$(mkIdent `instances) only [$(mkIdent `smtSimp):ident]; $dsimpTac; veil_unfold_field_dispatchers; (try simp only [$(mkIdent ``Veil.Util.canonicalizeDecidableInst):ident] at *); veil_smt)
   veilEvalTactic tac
 
 def elabVeilSplitIfs : DesugarTacticM Unit := veilWithMainContext do
