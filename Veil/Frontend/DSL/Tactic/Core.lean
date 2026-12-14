@@ -1347,6 +1347,31 @@ def elabVeilSolveTr : DesugarTacticM Unit := veilWithMainContext do
   else
     veilWithMainContext <| veilEvalTactic <| ← `(tactic| veil_intros; __veil_solve_tr_conservative)
 
+/-- Unfold `CanonicalField`, `IteratedArrow` and the abstract field dispatcher everywhere in the
+goal and the hypotheses, instance-implicit arguments included.
+
+`Veil.Synthesizer.unfoldCanonicalFields` does this for `CanonicalField`/`IteratedArrow` on the
+synthesizer path. This is the same transform widened to the abstract field dispatcher
+(`FieldRepresentation.get` at the generated `instAbstractFieldRepresentation`), which a goal
+reaching `veil_smt` through `veil_bmc` still wears: `dsimp` does not rewrite a type argument of
+an `ite`, nor anything under an instance-implicit argument, and `Meta.transform` visits both. -/
+elab "veil_unfold_field_dispatchers" : tactic => do
+  Lean.Elab.Tactic.liftMetaTactic1 fun g => g.withContext do
+    let unfold (e : Expr) : MetaM Expr := Meta.transform e (post := fun e ↦ do
+      if e.isAppOfArity ``Veil.CanonicalField 2 || e.isAppOfArity ``Veil.IteratedArrow 2 then
+        let e' ← whnfR e
+        if e' != e then return .visit e'
+      if e.isAppOf ``Veil.FieldRepresentation.get then
+        let e' ← withTransparency .instances (whnf e)
+        if e' != e then return .visit e'
+      return .continue)
+    let mut g ← g.replaceTargetDefEq (← unfold (← g.getType))
+    for decl in ← getLCtx do
+      if decl.isImplementationDetail then continue
+      let ty ← unfold decl.type
+      if ty != decl.type then g ← g.replaceLocalDeclDefEq decl.fvarId ty
+    return g
+
 @[inherit_doc veil_bmc]
 def elabVeilBmc : DesugarTacticM Unit := veilWithMainContext do
   -- FIXME: sometimes we still have abstract dispatchers in the types, so as a
@@ -1357,7 +1382,7 @@ def elabVeilBmc : DesugarTacticM Unit := veilWithMainContext do
   let inferNonemptyTac ← `(tactic| veil_infer_nonempty)
   -- Introduce the trace's quantifiers before simplifying: `simp` goes over the body again for
   -- each enclosing binder whose body it changed.
-  let tac ← `(tacticSeq| veil_intros; $inferNonemptyTac:tactic; veil_simp +$(mkIdent `instances) only [$(mkIdent `nextSimp):ident]; veil_simp +$(mkIdent `instances) only [↓ $(mkIdent ``existsQuantifierSimpGuarded):ident]; veil_intros; $inferNonemptyTac:tactic; veil_destruct; $dsimpTac; veil_simp +$(mkIdent `instances) only [$(mkIdent `smtSimp):ident]; $dsimpTac; veil_smt)
+  let tac ← `(tacticSeq| veil_intros; $inferNonemptyTac:tactic; veil_simp +$(mkIdent `instances) only [$(mkIdent `nextSimp):ident]; veil_simp +$(mkIdent `instances) only [↓ $(mkIdent ``existsQuantifierSimpGuarded):ident]; veil_intros; $inferNonemptyTac:tactic; veil_destruct; $dsimpTac; veil_simp +$(mkIdent `instances) only [$(mkIdent `smtSimp):ident]; $dsimpTac; veil_unfold_field_dispatchers; try simp only [$(mkIdent ``Veil.Util.canonicalizeDecidableInst):ident] at *; veil_smt)
   veilEvalTactic tac
 
 def elabVeilSplitIfs : DesugarTacticM Unit := veilWithMainContext do

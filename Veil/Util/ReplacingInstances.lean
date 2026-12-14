@@ -93,6 +93,59 @@ while some definitions must stay folded:
 simproc_decl neutralizeDecidableInstWithExpectedType (_) :=
   neutralizeDecidableInstCore (useExpectedType := true)
 
+/-- If `ty` (the binder type `arg` is passed to) is `∀ xs, Decidable (p xs)`, replace `arg` by
+`fun xs => inst xs` where `inst` is the instance typeclass synthesis finds for `Decidable (p xs)`
+in the current context. The mirror of `neutralizeDecidableInstStep`: that one makes every
+`Decidable` instance argument noncomputable and uniform, this one makes every one of them the
+canonical instance of the local context.
+
+Why a proposition's *canonical* instance is the one a proof-reconstructing SMT backend needs:
+lean-smt's translation drops a `Decidable` instance argument entirely (it is not part of the SMT
+term), and the assumptions it rebuilds from the solver's proof carry whatever instance synthesis
+finds. An `ite` at a data type therefore comes back wearing the canonical instance, while the
+hypothesis it was translated from may still wear `Classical.propDecidable`, and the final
+`assumption` of `smt` has no syntactic match. -/
+private def canonicalizeDecidableInstStep (arg : Expr) (expectedType? : Option Expr) :
+    MetaM (Option Simp.Result) := do
+  let ty ← match expectedType? with
+    | some expectedType => pure expectedType
+    | none => inferType arg
+  forallTelescope ty fun xs body =>
+    body.withApp fun fn _ => do
+      unless fn.isConstOf ``Decidable do
+        return none
+      let some inst ← synthInstance? body | return none
+      let rhs ← mkLambdaFVars xs inst
+      if rhs == arg then return none
+      -- Decidable and dependent functions into it are subsingletons.
+      let elim ← mkAppOptM ``Subsingleton.elim #[some ty, none]
+      return some { expr := rhs, proof? := mkApp2 elim arg rhs }
+
+private def canonicalizeDecidableInstCore : Expr → SimpM Simp.Step := fun e => do
+  -- As in `neutralizeDecidableInstCore`: `simp` skips instance arguments in its own recursion,
+  -- so the arguments are visited here by hand. One replacement suffices at any depth, because
+  -- synthesis builds the whole canonical instance tree, nested instance arguments included.
+  let args := e.getAppArgs
+  let f := e.getAppFn'
+  let (paramInfos, _) ← try
+      instantiateForallWithParamInfos (← inferType f) args
+    catch _ =>
+      return .continue
+  let target? ← (args.zip paramInfos).zipIdx.findSomeM? fun ((arg, paramInfo), idx) => do
+    return (← canonicalizeDecidableInstStep arg (some paramInfo.type)).map (·, idx)
+  let some (res, idx) := target?
+    | return .continue
+  let fpre := mkAppN f <| args.take idx
+  let proof2 ← mkCongrArg fpre (← res.getProof)
+  let proof3 ← Array.foldlM (fun subproof sufarg => mkCongrFun subproof sufarg)
+    proof2 (args.drop (idx + 1))
+  return .visit { expr := mkAppN f (args.set! idx res.expr), proof? := .some proof3 }
+
+/-- Replace every `Decidable` instance argument by the canonical instance typeclass synthesis
+finds for its proposition, which is read off the binder type of the surrounding application.
+Inverse in direction to `neutralizeDecidableInst`; both read the proposition the same way. -/
+simproc_decl canonicalizeDecidableInst (_) := canonicalizeDecidableInstCore
+
 end replacement
 
 end Veil.Util
